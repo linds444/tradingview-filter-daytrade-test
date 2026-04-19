@@ -1,0 +1,88 @@
+//@version=5
+indicator("Market Momentum Filter - Step 2", overlay=true)
+
+showLevels = input.bool(true, "Show Previous High/Low")
+showBreakoutSignals = input.bool(true, "Show Breakout Signals")
+showMomentumSignals = input.bool(true, "Show Momentum Filter Signals")
+
+maLength = input.int(50, "Trend MA Length", minval=1)
+rsiLength = input.int(14, "RSI Length", minval=1)
+rsiBullThreshold = input.int(55, "RSI Bull Threshold", minval=1, maxval=99)
+rsiBearThreshold = input.int(45, "RSI Bear Threshold", minval=1, maxval=99)
+bbLength = input.int(20, "Bollinger Length", minval=1)
+bbStdDev = input.float(2.0, "Bollinger StdDev", minval=0.1, step=0.1)
+
+previousHigh = high[1]
+previousLow = low[1]
+breaksAbovePreviousHigh = close > previousHigh
+breaksBelowPreviousLow = close < previousLow
+
+trendMA = ta.sma(close, maLength)
+rsiValue = ta.rsi(close, rsiLength)
+bbBasis = ta.sma(close, bbLength)
+bbDeviation = ta.stdev(close, bbLength) * bbStdDev
+bbUpper = bbBasis + bbDeviation
+bbLower = bbBasis - bbDeviation
+
+uptrend = close > trendMA and trendMA > trendMA[1]
+downtrend = close < trendMA and trendMA < trendMA[1]
+
+rsiBullish = rsiValue >= rsiBullThreshold
+rsiBearish = rsiValue <= rsiBearThreshold
+
+bbMomentumBullish = close > bbBasis
+bbMomentumBearish = close < bbBasis
+
+momentumBuy = breaksAbovePreviousHigh and uptrend and rsiBullish and bbMomentumBullish
+momentumSell = breaksBelowPreviousLow and downtrend and rsiBearish and bbMomentumBearish
+
+plot(showLevels ? previousHigh : na, title="Previous High", color=color.new(color.green, 0), linewidth=2, style=plot.style_linebr)
+plot(showLevels ? previousLow : na, title="Previous Low", color=color.new(color.red, 0), linewidth=2, style=plot.style_linebr)
+
+plot(trendMA, title="Trend MA", color=color.new(color.orange, 0), linewidth=2)
+plot(bbUpper, title="Bollinger Upper", color=color.new(color.blue, 20))
+plot(bbBasis, title="Bollinger Basis", color=color.new(color.blue, 0))
+plot(bbLower, title="Bollinger Lower", color=color.new(color.blue, 20))
+
+plotshape(
+     showBreakoutSignals and breaksAbovePreviousHigh,
+     title="Breakout Above Previous High",
+     style=shape.triangleup,
+     location=location.belowbar,
+     color=color.new(color.green, 0),
+     text="BO",
+     textcolor=color.white,
+     size=size.tiny)
+
+plotshape(
+     showBreakoutSignals and breaksBelowPreviousLow,
+     title="Breakdown Below Previous Low",
+     style=shape.triangledown,
+     location=location.abovebar,
+     color=color.new(color.red, 0),
+     text="BD",
+     textcolor=color.white,
+     size=size.tiny)
+
+plotshape(
+     showMomentumSignals and momentumBuy,
+     title="Momentum Buy",
+     style=shape.labelup,
+     location=location.belowbar,
+     color=color.new(color.lime, 0),
+     text="BUY",
+     textcolor=color.white,
+     size=size.small)
+
+plotshape(
+     showMomentumSignals and momentumSell,
+     title="Momentum Sell",
+     style=shape.labeldown,
+     location=location.abovebar,
+     color=color.new(color.maroon, 0),
+     text="SELL",
+     textcolor=color.white,
+     size=size.small)
+
+alertcondition(momentumBuy, title="Momentum Buy Signal", message="Momentum buy: breakout + trend + RSI + Bollinger confirmation")
+alertcondition(momentumSell, title="Momentum Sell Signal", message="Momentum sell: breakdown + trend + RSI + Bollinger confirmation")

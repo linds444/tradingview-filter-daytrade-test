@@ -1,0 +1,255 @@
+//@version=5
+indicator("OTS-Style Momentum Filter (Step 4)", overlay=true, max_labels_count=500)
+
+// ---------------------------
+// Philosophy
+// SUCCESS = COMPOUND INTEREST + DISCIPLINE
+// ---------------------------
+
+// ---------- Display ----------
+showKeyLevels = input.bool(true, "Show Key Levels")
+showSignals = input.bool(true, "Show Entry Signals")
+showStopsTargets = input.bool(true, "Show Stop Loss / Take Profit")
+showScore = input.bool(true, "Show Score Label")
+compactSignals = input.bool(true, "Compact Signal Markers")
+
+// ---------- Universe Filter ----------
+enableUniverseFilter = input.bool(true, "Enable Universe Filter")
+minPrice = input.float(5.0, "Min Price", step=0.1)
+minAvgVol20 = input.float(500000, "Min 20D Avg Volume", step=1000)
+minAvgDollarVol20 = input.float(20000000, "Min 20D Avg Dollar Volume", step=1000000)
+minAtrPct = input.float(1.2, "Min ATR(14) % of Price", step=0.1)
+minRelVol = input.float(1.5, "Min Relative Volume", step=0.1)
+minGapPct = input.float(0.75, "Min Gap/Change from Open %", step=0.05)
+
+// ---------- Regime Filter ----------
+emaFastLen = input.int(9, "EMA Fast")
+emaMidLen = input.int(20, "EMA Mid")
+emaSlowLen = input.int(50, "EMA Slow")
+adxLen = input.int(14, "ADX Length")
+minAdx = input.float(20, "Min ADX", step=0.5)
+
+// ---------- Momentum ----------
+rsiLen = input.int(14, "RSI Length")
+rsiLongMin = input.float(55, "RSI Long Min", step=0.5)
+rsiShortMax = input.float(45, "RSI Short Max", step=0.5)
+
+// ---------- Key Level + Pullback ----------
+nearLevelAtrMult = input.float(0.25, "Near Level Distance (ATR x)", step=0.05)
+pullbackMinAtr = input.float(0.3, "Pullback Min (ATR x)", step=0.1)
+pullbackMaxAtr = input.float(0.8, "Pullback Max (ATR x)", step=0.1)
+openingRangeSession = input.session("0930-0935", "Opening Range Session (ET)")
+premarketSession = input.session("0400-0930", "Premarket Session (ET)")
+
+// ---------- Session Filter ----------
+activeSession = input.session("0935-1130", "Primary Session (ET)")
+secondarySession = input.session("1330-1530", "Secondary Session (ET)")
+
+// ---------- Scoring ----------
+minAlertScore = input.int(70, "Minimum Score", minval=1, maxval=100)
+
+// ---------- Risk Model ----------
+atrLen = input.int(14, "ATR Length")
+stopAtrMult = input.float(1.0, "Stop Loss ATR Mult", step=0.1)
+targetAtrMult = input.float(2.0, "Take Profit ATR Mult", step=0.1)
+
+// ---------- Core Calculations ----------
+atr = ta.atr(atrLen)
+ema9 = ta.ema(close, emaFastLen)
+ema20 = ta.ema(close, emaMidLen)
+ema50 = ta.ema(close, emaSlowLen)
+vwapSession = ta.vwap(hlc3)
+adx = ta.adx(adxLen)
+rsi = ta.rsi(close, rsiLen)
+[macdLine, macdSignal, macdHist] = ta.macd(close, 12, 26, 9)
+
+// Higher timeframe (15m) bias
+htfClose = request.security(syminfo.tickerid, "15", close)
+htfEma20 = request.security(syminfo.tickerid, "15", ta.ema(close, 20))
+htfBull = htfClose > htfEma20
+htfBear = htfClose < htfEma20
+
+// Daily levels
+prevDayHigh = request.security(syminfo.tickerid, "D", high[1])
+prevDayLow = request.security(syminfo.tickerid, "D", low[1])
+prevDayClose = request.security(syminfo.tickerid, "D", close[1])
+
+// Universe stats
+avgVol20D = request.security(syminfo.tickerid, "D", ta.sma(volume, 20))
+avgDollarVol20D = request.security(syminfo.tickerid, "D", ta.sma(volume * close, 20))
+atrPct = atr / close * 100
+relVol = volume / ta.sma(volume, 20)
+gapOrChangeFromOpenPct = math.abs(close - open) / open * 100
+
+universePass = close > minPrice and avgVol20D > minAvgVol20 and avgDollarVol20D > minAvgDollarVol20 and atrPct > minAtrPct and relVol > minRelVol and gapOrChangeFromOpenPct > minGapPct
+
+// Session logic (ET)
+inPrimary = not na(time(timeframe.period, activeSession, "America/New_York"))
+inSecondary = not na(time(timeframe.period, secondarySession, "America/New_York"))
+tradeWindow = inPrimary or inSecondary
+
+inOR = not na(time(timeframe.period, openingRangeSession, "America/New_York"))
+inPremarket = not na(time(timeframe.period, premarketSession, "America/New_York"))
+newDay = ta.change(time("D")) != 0
+
+// Opening range + premarket tracking
+var float orHigh = na
+var float orLow = na
+var float pmHigh = na
+var float pmLow = na
+
+if newDay
+    orHigh := na
+    orLow := na
+    pmHigh := na
+    pmLow := na
+
+if inOR
+    orHigh := na(orHigh) ? high : math.max(orHigh, high)
+    orLow := na(orLow) ? low : math.min(orLow, low)
+
+if inPremarket
+    pmHigh := na(pmHigh) ? high : math.max(pmHigh, high)
+    pmLow := na(pmLow) ? low : math.min(pmLow, low)
+
+// Regime filter
+vwapSlopeUp = vwapSession > vwapSession[1]
+vwapSlopeDown = vwapSession < vwapSession[1]
+emaBullStack = ema9 > ema20 and ema20 > ema50
+emaBearStack = ema9 < ema20 and ema20 < ema50
+
+regimeLong = close > vwapSession and vwapSlopeUp and emaBullStack and htfBull and adx > minAdx
+regimeShort = close < vwapSession and vwapSlopeDown and emaBearStack and htfBear and adx > minAdx
+
+// Key level distance
+safeOrHigh = na(orHigh) ? close : orHigh
+safeOrLow = na(orLow) ? close : orLow
+safePmHigh = na(pmHigh) ? close : pmHigh
+safePmLow = na(pmLow) ? close : pmLow
+
+levelDist = math.min(
+     math.abs(close - prevDayHigh),
+     math.min(
+         math.abs(close - prevDayLow),
+         math.min(
+             math.abs(close - prevDayClose),
+             math.min(
+                 math.abs(close - safeOrHigh),
+                 math.min(
+                     math.abs(close - safeOrLow),
+                     math.min(
+                         math.abs(close - safePmHigh),
+                         math.min(
+                             math.abs(close - safePmLow),
+                             math.min(math.abs(close - vwapSession), math.min(math.abs(close - ema20), math.abs(close - ema50)))
+                         )
+                     )
+                 )
+             )
+         )
+     )
+ )
+
+nearKeyLevel = levelDist <= (nearLevelAtrMult * atr)
+
+// Volume + momentum + candle quality
+avgVol20 = ta.sma(volume, 20)
+volExpansion = volume > avgVol20 * 1.2
+pullbackVolContract = volume < avgVol20
+exhaustionSpike = volume > avgVol20 * 1.8
+macdLong = macdHist > macdHist[1]
+macdShort = macdHist < macdHist[1]
+
+barRange = high - low
+bodySize = math.abs(close - open)
+closeInTop = barRange > 0 ? (close - low) / barRange >= 0.70 : false
+closeInBottom = barRange > 0 ? (high - close) / barRange >= 0.70 : false
+strongBody = barRange > 0 ? bodySize / barRange >= 0.50 : false
+
+candleQualityLong = closeInTop and strongBody and close > open
+candleQualityShort = closeInBottom and strongBody and close < open
+
+// Pullback depth model
+swingPullbackLong = (ta.highest(high, 8) - low) / atr
+swingPullbackShort = (high - ta.lowest(low, 8)) / atr
+pullbackDepthLongOk = swingPullbackLong >= pullbackMinAtr and swingPullbackLong <= pullbackMaxAtr
+pullbackDepthShortOk = swingPullbackShort >= pullbackMinAtr and swingPullbackShort <= pullbackMaxAtr
+
+triggerBreakLong = close > high[1]
+triggerBreakShort = close < low[1]
+
+// Model 1: trend pullback
+trendPullbackLong = regimeLong and nearKeyLevel and pullbackDepthLongOk and pullbackVolContract and triggerBreakLong and volExpansion and rsi > rsiLongMin and macdLong and candleQualityLong
+trendPullbackShort = regimeShort and nearKeyLevel and pullbackDepthShortOk and pullbackVolContract and triggerBreakShort and volExpansion and rsi < rsiShortMax and macdShort and candleQualityShort
+
+// Model 2: key-level reversal (major levels)
+majorSupport = math.min(prevDayLow, math.min(safePmLow, safeOrLow))
+majorResistance = math.max(prevDayHigh, math.max(safePmHigh, safeOrHigh))
+
+reversalLong = low < majorSupport and close > majorSupport and rsi > 40 and exhaustionSpike and (low > low[1] or close > high[1])
+reversalShort = high > majorResistance and close < majorResistance and rsi < 60 and exhaustionSpike and (high < high[1] or close < low[1])
+
+// Score system (100 points)
+scoreKeyLong = nearKeyLevel ? 25 : 0
+scoreTrendLong = regimeLong ? 20 : 0
+scoreVolLong = (relVol > minRelVol and volExpansion) ? 20 : 0
+scoreMomLong = (rsi > rsiLongMin and macdLong) ? 20 : 0
+scoreCandleLong = candleQualityLong ? 15 : 0
+longScore = scoreKeyLong + scoreTrendLong + scoreVolLong + scoreMomLong + scoreCandleLong
+
+scoreKeyShort = nearKeyLevel ? 25 : 0
+scoreTrendShort = regimeShort ? 20 : 0
+scoreVolShort = (relVol > minRelVol and volExpansion) ? 20 : 0
+scoreMomShort = (rsi < rsiShortMax and macdShort) ? 20 : 0
+scoreCandleShort = candleQualityShort ? 15 : 0
+shortScore = scoreKeyShort + scoreTrendShort + scoreVolShort + scoreMomShort + scoreCandleShort
+
+filtersPass = tradeWindow and (not enableUniverseFilter or universePass)
+longSignal = filtersPass and longScore >= minAlertScore and (trendPullbackLong or reversalLong)
+shortSignal = filtersPass and shortScore >= minAlertScore and (trendPullbackShort or reversalShort)
+
+// Risk levels (stop loss / take profit)
+var float activeLongSL = na
+var float activeLongTP = na
+var float activeShortSL = na
+var float activeShortTP = na
+
+if longSignal
+    activeLongSL := close - atr * stopAtrMult
+    activeLongTP := close + atr * targetAtrMult
+    activeShortSL := na
+    activeShortTP := na
+
+if shortSignal
+    activeShortSL := close + atr * stopAtrMult
+    activeShortTP := close - atr * targetAtrMult
+    activeLongSL := na
+    activeLongTP := na
+
+// ---------- Plots ----------
+plot(showKeyLevels ? prevDayHigh : na, "PDH", color=color.new(color.green, 65), linewidth=1)
+plot(showKeyLevels ? prevDayLow : na, "PDL", color=color.new(color.red, 65), linewidth=1)
+plot(showKeyLevels ? prevDayClose : na, "PDC", color=color.new(color.gray, 70), linewidth=1)
+plot(showKeyLevels ? orHigh : na, "OR High", color=color.new(color.teal, 60), linewidth=1)
+plot(showKeyLevels ? orLow : na, "OR Low", color=color.new(color.teal, 60), linewidth=1)
+plot(showKeyLevels ? pmHigh : na, "PM High", color=color.new(color.purple, 75), linewidth=1)
+plot(showKeyLevels ? pmLow : na, "PM Low", color=color.new(color.purple, 75), linewidth=1)
+
+plot(ema9, "EMA 9", color=color.new(color.lime, 0), linewidth=1)
+plot(ema20, "EMA 20", color=color.new(color.orange, 0), linewidth=2)
+plot(ema50, "EMA 50", color=color.new(color.blue, 0), linewidth=2)
+plot(vwapSession, "Session VWAP", color=color.new(color.yellow, 0), linewidth=2)
+
+plotshape(showSignals and longSignal, title="Long Signal", style=compactSignals ? shape.triangleup : shape.labelup, location=location.belowbar, color=color.new(color.lime, 0), text=compactSignals ? "" : "LONG", textcolor=color.white, size=size.small)
+plotshape(showSignals and shortSignal, title="Short Signal", style=compactSignals ? shape.triangledown : shape.labeldown, location=location.abovebar, color=color.new(color.red, 0), text=compactSignals ? "" : "SHORT", textcolor=color.white, size=size.small)
+
+plot(showStopsTargets ? activeLongSL : na, "Long Stop", color=color.new(color.red, 0), linewidth=2, style=plot.style_linebr)
+plot(showStopsTargets ? activeLongTP : na, "Long Target", color=color.new(color.green, 0), linewidth=2, style=plot.style_linebr)
+plot(showStopsTargets ? activeShortSL : na, "Short Stop", color=color.new(color.red, 0), linewidth=2, style=plot.style_linebr)
+plot(showStopsTargets ? activeShortTP : na, "Short Target", color=color.new(color.green, 0), linewidth=2, style=plot.style_linebr)
+
+if showScore and (longSignal or shortSignal)
+    label.new(bar_index, close, text=(longSignal ? "LONG " : "SHORT ") + "Score: " + str.tostring(longSignal ? longScore : shortScore), style=label.style_label_down, color=color.new(color.black, 0), textcolor=color.white)
+
+alertcondition(longSignal, title="OTS Long Signal", message="OTS long setup confirmed. Check SL/TP levels.")
+alertcondition(shortSignal, title="OTS Short Signal", message="OTS short setup confirmed. Check SL/TP levels.")
